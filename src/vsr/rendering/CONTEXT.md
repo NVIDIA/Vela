@@ -59,3 +59,17 @@ _Avoid_: backend, device (when meaning the library)
 The name of one device an ANARI Library provides, given by the part of a
 Device Identifier before `@`.
 _Avoid_: device type, device flavor
+
+**View-Through**:
+A viewport rendering through a Camera Node: its View Camera follows the node's
+Camera Frame and the node's Camera's projection. The viewport's own camera
+input ends it, continuing as a free camera from the pose shown. It is per
+viewport; viewing through never changes the node or its Camera. Picking a
+Camera Node's Camera as a viewport's camera views through its node.
+_Avoid_: camera binding, look-through camera
+
+**View Camera**:
+The private Camera a viewport renders with while viewing through a Camera
+Node. The node's Camera is never rendered or written directly, since its
+parameters are local to the node and other nodes may share it.
+_Avoid_: proxy camera
