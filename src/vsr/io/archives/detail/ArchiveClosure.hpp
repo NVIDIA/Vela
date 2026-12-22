@@ -69,13 +69,14 @@ struct PoolCounters
   size_t fields{0};
   size_t volumes{0};
   size_t lights{0};
+  size_t cameras{0};
 };
 
 // Describes which object types may appear in a closure and whether exactly one
 // root object (Surface or Volume) is permitted (object-file semantics).
 struct ClosurePolicy
 {
-  std::array<anari::DataType, 8> allowed{};
+  std::array<anari::DataType, 9> allowed{};
   size_t numAllowed{0};
   bool singleRoot{false};
   anari::DataType singleRootType{ANARI_UNKNOWN};
@@ -91,7 +92,7 @@ ClosurePolicy layerSubtreePolicy();
 ClosurePolicy lightRigPolicy();
 
 // Object pool layout shared by every serialized objectDB.
-extern const std::array<const char *, 8> OBJECT_POOL_NAMES;
+extern const std::array<const char *, 9> OBJECT_POOL_NAMES;
 
 anari::DataType canonicalObjectType(anari::DataType type);
 ObjectKey makeKey(anari::DataType type, size_t index);
