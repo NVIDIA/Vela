@@ -31,6 +31,7 @@ project_add_executable(
   test_Downsample.cpp
   test_FlatMap.cpp
   test_Forest.cpp
+  test_GltfImport.cpp
   test_Geometry.cpp
   test_ImageImport.cpp
   test_ImagePipeline.cpp
@@ -236,6 +237,7 @@ add_test(NAME vsr::DataPath      COMMAND ${PROJECT_NAME} "[DataPath]"     )
 add_test(NAME vsr::DataTree      COMMAND ${PROJECT_NAME} "[DataTree]"     )
 add_test(NAME vsr::FlatMap       COMMAND ${PROJECT_NAME} "[FlatMap]"      )
 add_test(NAME vsr::Forest        COMMAND ${PROJECT_NAME} "[Forest]"       )
+add_test(NAME vsr::GltfImport    COMMAND ${PROJECT_NAME} "[GltfImport]"   )
 add_test(NAME vsr::Geometry      COMMAND ${PROJECT_NAME} "[Geometry]"     )
 add_test(NAME vsr::ImageImport   COMMAND ${PROJECT_NAME} "[ImageImport]"  )
 add_test(NAME vsr::ImagePipeline COMMAND ${PROJECT_NAME} "[ImagePipeline]")
