@@ -32,6 +32,7 @@ PRIVATE
   view/Manipulator.cpp
   view/ManipulatorToAnari.cpp
   view/ManipulatorToVSR.cpp
+  view/ViewThroughCamera.cpp
 )
 
 project_include_directories(
