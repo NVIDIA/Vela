@@ -7,14 +7,23 @@
 #include "Window.h"
 // vsr_rendering
 #include "vsr/rendering/pipeline/ImagePipeline.h"
+#include "vsr/rendering/view/CameraView.h"
+// vsr_scene
+#include "vsr/scene/LayerNodeData.hpp"
 // imgui
 #include <imgui.h>
 // ImGuizmo
 #include <ImGuizmo.h>
 // imoguizmo
 #include <imoguizmo.hpp>
+// std
+#include <optional>
 
 namespace vsr::ui::imgui {
+
+// Metadata key marking a viewport's private view-through Camera.
+inline constexpr const char *VIEW_THROUGH_CAMERA_METADATA =
+    "vsr.viewThroughCamera";
 
 /*
  * This is a base class for viewports in the VSR UI. It provides common
@@ -57,6 +66,20 @@ struct BaseViewport : public Window
   virtual void camera_resetView(bool resetAzEl = true) = 0;
   virtual void camera_centerView() = 0;
 
+  // View-Through: render through a Camera Node with a private view Camera
+  // that follows the node, its Camera and the transforms above it. This
+  // viewport's own camera input, picking another camera, or the node going
+  // away or being disabled ends it. False if 'node' is not a Camera Node.
+  bool camera_viewThrough(vsr::scene::LayerNodeRef node);
+  // Stop viewing through, continuing as a free camera from the pose shown:
+  // the manipulator adopts it, so the view does not jump.
+  void camera_leaveViewThrough();
+  bool camera_isViewingThrough() const;
+  vsr::scene::LayerNodeRef camera_viewThroughNode() const;
+  // The projection this viewport shows: the view Camera's own while viewing
+  // through, the manipulator's otherwise.
+  std::optional<vsr::rendering::CameraView> camera_view() const;
+
   // The renderer actions are optional and go together: a viewport that
   // implements all three returns true from renderer_hasActions(), and only
   // then does the Renderer menu offer them. The defaults do nothing.
@@ -82,6 +105,8 @@ struct BaseViewport : public Window
   // defaults) also need renderer_hasActions().
   void ui_menubar_Renderer(bool selectableRenderers = true);
   void ui_menubar_Camera();
+  // The Camera Nodes of every layer, to view through one in this viewport.
+  void ui_menu_ViewThrough();
   void ui_menubar_TransformManipulator();
   /////////////////////////////////////////////////////////////////////////////
 
@@ -92,6 +117,9 @@ struct BaseViewport : public Window
     vsr::rendering::Manipulator *arcball{nullptr};
     vsr::rendering::UpdateToken arcballToken{0};
     bool useImplicitAspectRatio{false};
+    // The Camera Node viewed through, and the private Camera that does it.
+    vsr::scene::LayerNodeRef viewThrough;
+    vsr::scene::CameraAppRef viewThroughCamera;
   } m_camera;
 
   struct ViewportState
@@ -113,6 +141,14 @@ struct BaseViewport : public Window
   int windowFlags() const override;
   int pushStyle() override;
   void applyViewMatrixToArcball(const float *viewMat);
+  // Take a Camera Node another window asked a viewport to look through.
+  void camera_takeViewThroughRequest();
+  // Follow the viewed-through node; false once view-through has ended.
+  bool camera_updateViewThrough();
+  // The eye, a point ahead and the up vector of the view this viewport shows.
+  void camera_eyeAtUp(vsr::math::float3 &eye,
+      vsr::math::float3 &at,
+      vsr::math::float3 &up) const;
 
   vsr::rendering::ImagePipeline m_pipeline;
 

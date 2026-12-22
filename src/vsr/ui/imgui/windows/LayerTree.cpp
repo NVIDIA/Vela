@@ -218,6 +218,8 @@ void LayerTree::buildUI_filter()
   changed |= ImGui::Checkbox("volumes", &m_showOnlyVolumes);
   ImGui::SameLine();
   changed |= ImGui::Checkbox("lights", &m_showOnlyLights);
+  ImGui::SameLine();
+  changed |= ImGui::Checkbox("cameras", &m_showOnlyCameras);
 
   if (filterActive()) {
     ImGui::SameLine();
@@ -226,6 +228,7 @@ void LayerTree::buildUI_filter()
       m_showOnlySurfaces = false;
       m_showOnlyVolumes = false;
       m_showOnlyLights = false;
+      m_showOnlyCameras = false;
     }
   }
 
@@ -235,15 +238,15 @@ void LayerTree::buildUI_filter()
 bool LayerTree::filterActive() const
 {
   return !m_nameFilter.empty() || m_showOnlySurfaces || m_showOnlyVolumes
-      || m_showOnlyLights;
+      || m_showOnlyLights || m_showOnlyCameras;
 }
 
 void LayerTree::updateNodeFilter(vsr::scene::Layer &layer)
 {
   m_nodeShown.assign(layer.capacity(), false);
 
-  const bool anyTypeFilter =
-      m_showOnlySurfaces || m_showOnlyVolumes || m_showOnlyLights;
+  const bool anyTypeFilter = m_showOnlySurfaces || m_showOnlyVolumes
+      || m_showOnlyLights || m_showOnlyCameras;
 
   auto passesTypeFilter = [&](const vsr::scene::LayerNodeData &node) {
     if (!anyTypeFilter)
@@ -255,6 +258,8 @@ void LayerTree::updateNodeFilter(vsr::scene::Layer &layer)
       return m_showOnlyVolumes;
     case ANARI_LIGHT:
       return m_showOnlyLights;
+    case ANARI_CAMERA:
+      return m_showOnlyCameras;
     default:
       return false;
     }
@@ -440,6 +445,9 @@ void LayerTree::buildUI_tree()
         case ANARI_LIGHT:
           nameText = obj ? obj->name().c_str() : "UNABLE TO FIND LIGHT";
           break;
+        case ANARI_CAMERA:
+          nameText = obj ? obj->name().c_str() : "UNABLE TO FIND CAMERA";
+          break;
         default:
           nameText = anari::toString(node->type());
           break;
@@ -459,6 +467,9 @@ void LayerTree::buildUI_tree()
         break;
       case ANARI_LIGHT:
         typeText = "[L]";
+        break;
+      case ANARI_CAMERA:
+        typeText = "[C]";
         break;
       default:
         break;
@@ -843,6 +854,17 @@ void LayerTree::buildUI_objectSceneMenu()
 
     if (canEdit())
       clearSelectedNode = buildUI_mutatingMenuItems(layer, menuNode);
+
+    // Viewing through changes no scene state, so it is offered read-only too.
+    if (nodeSelected && (*menuNode)->type() == ANARI_CAMERA
+        && (*menuNode)->getObject()) {
+      ImGui::Separator();
+      if (ImGui::MenuItem("view through in viewport"))
+        appContext()->view.viewThroughRequest = menuNode;
+      tooltipForPreviousItem(
+          "the next viewport to update looks through this camera;"
+          " each viewport's Camera > View Through menu picks one per viewport");
+    }
 
     auto *menuObject = nodeSelected && (*menuNode)->isObject()
         ? (*menuNode)->getObject()

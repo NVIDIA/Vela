@@ -4,6 +4,9 @@
 #include "vsr/ui/imgui/windows/BaseViewport.h"
 // vsr_rendering
 #include "vsr/rendering/view/ManipulatorToVSR.hpp"
+#include "vsr/rendering/view/ViewThroughCamera.hpp"
+// vsr_scene
+#include "vsr/scene/algorithms/cameraNode.hpp"
 // vsr_ui_imgui
 #include "vsr/ui/imgui/Application.h"
 #include "vsr/ui/imgui/vsr_ui_imgui.h"
@@ -145,8 +148,24 @@ void BaseViewport::camera_update(bool force)
   if (!force && !viewport_isActive())
     return;
 
+  camera_takeViewThroughRequest();
+  if (m_camera.viewThrough && camera_updateViewThrough())
+    return;
+
   if (!m_camera.current)
     camera_setCurrent(appContext()->vsr.scene.defaultCamera());
+
+  // A Camera that Camera Nodes reference holds parameters local to those
+  // nodes, and other nodes and viewports may share it: the manipulator must
+  // never write into it. Look through its node instead, whatever route made
+  // it current.
+  if (m_camera.current->useCount(vsr::scene::Object::UseKind::LAYER) > 0) {
+    auto node = vsr::scene::firstCameraNodeOf(
+        appContext()->vsr.scene, *m_camera.current);
+    if (!camera_viewThrough(node))
+      camera_setCurrent(appContext()->vsr.scene.defaultCamera());
+    return;
+  }
 
   if (!force && !m_camera.arcball->hasChanged(m_camera.arcballToken))
     return;
@@ -156,7 +175,114 @@ void BaseViewport::camera_update(bool force)
 
 void BaseViewport::camera_setCurrent(vsr::scene::CameraAppRef c)
 {
+  // Picking a camera node's Camera means looking through its node: driving
+  // that Camera directly would show it at its local frame and let the
+  // manipulator overwrite parameters its nodes share.
+  if (c) {
+    if (auto node = vsr::scene::firstCameraNodeOf(appContext()->vsr.scene, *c);
+        node && camera_viewThrough(node))
+      return;
+  }
+  m_camera.viewThrough = {};
   m_camera.current = c;
+}
+
+bool BaseViewport::camera_viewThrough(vsr::scene::LayerNodeRef node)
+{
+  if (!vsr::scene::isCameraNode(node))
+    return false;
+  m_camera.viewThrough = node;
+  return camera_updateViewThrough();
+}
+
+void BaseViewport::camera_leaveViewThrough()
+{
+  if (!m_camera.viewThrough)
+    return;
+  m_camera.viewThrough = {};
+  // The view Camera stays current as a free camera; the manipulator adopts
+  // the pose it shows, and camera_update() drives it from there.
+  if (m_camera.current && m_camera.current == m_camera.viewThroughCamera)
+    vsr::rendering::updateManipulatorFromCameraPose(
+        *m_camera.arcball, *m_camera.current);
+}
+
+bool BaseViewport::camera_isViewingThrough() const
+{
+  return bool(m_camera.viewThrough);
+}
+
+vsr::scene::LayerNodeRef BaseViewport::camera_viewThroughNode() const
+{
+  return m_camera.viewThrough;
+}
+
+std::optional<vsr::rendering::CameraView> BaseViewport::camera_view() const
+{
+  if (!m_camera.current)
+    return std::nullopt;
+  if (!camera_isViewingThrough())
+    return vsr::rendering::makeCameraView(*m_camera.current, *m_camera.arcball);
+  auto view = vsr::rendering::makeCameraViewFromParameters(*m_camera.current);
+  if (view && m_camera.useImplicitAspectRatio)
+    view->aspect = 0.f;
+  return view;
+}
+
+void BaseViewport::camera_takeViewThroughRequest()
+{
+  auto &request = appContext()->view.viewThroughRequest;
+  if (!request)
+    return;
+  camera_viewThrough(request);
+  request = {};
+}
+
+bool BaseViewport::camera_updateViewThrough()
+{
+  const auto node = m_camera.viewThrough;
+  const auto *source = vsr::scene::cameraOf(node);
+  if (!source || !vsr::scene::resolveCameraFrame(node)) {
+    camera_leaveViewThrough();
+    return false;
+  }
+
+  // One private view Camera per viewport, replaced only when the node's
+  // Camera has another subtype: a Camera's subtype is fixed.
+  auto &scene = appContext()->vsr.scene;
+  auto &view = m_camera.viewThroughCamera;
+  if (!view || view->subtype() != source->subtype()) {
+    vsr::scene::Camera *replaced = view.get();
+    if (m_camera.current == view)
+      m_camera.current = {};
+    view = scene.createObject<vsr::scene::Camera>(source->subtype());
+    view->setName(std::string(name()) + " view-through");
+    view->setMetadataValue(VIEW_THROUGH_CAMERA_METADATA, true);
+    if (replaced && replaced->totalUseCount() == 0)
+      scene.removeObject(replaced);
+  }
+
+  vsr::rendering::syncViewCameraFromNode(*view, node);
+  m_camera.current = view;
+  return true;
+}
+
+void BaseViewport::camera_eyeAtUp(
+    vsr::math::float3 &eye, vsr::math::float3 &at, vsr::math::float3 &up) const
+{
+  if (camera_isViewingThrough() && m_camera.current) {
+    const auto view =
+        vsr::rendering::makeCameraViewFromParameters(*m_camera.current);
+    if (view) {
+      eye = view->eye;
+      at = view->eye + view->dir;
+      up = view->up;
+      return;
+    }
+  }
+  eye = m_camera.arcball->eye();
+  at = m_camera.arcball->at();
+  up = m_camera.arcball->up();
 }
 
 void BaseViewport::camera_setUseImplicitAspectRatio(bool on)
@@ -281,6 +407,9 @@ void BaseViewport::ui_handleInput()
       const vsr::math::float2 mouseDelta = mouseTo - mouseFrom;
 
       if (mouseDelta != vsr::math::float2(0.f)) {
+        // This viewport's own camera input ends view-through, from the pose
+        // it showed.
+        camera_leaveViewThrough();
         if (orbit && !(pan || dolly)) {
           if (!m_input.mouseRotating) {
             m_camera.arcball->startNewRotation();
@@ -333,9 +462,8 @@ void BaseViewport::ui_gizmo()
 
   // Build view matrix and projection matrices from manipulator
   // Not sure if we can get those more directly...
-  const auto eye = m_camera.arcball->eye();
-  const auto at = m_camera.arcball->at();
-  const auto up = m_camera.arcball->up();
+  vsr::math::float3 eye, at, up;
+  camera_eyeAtUp(eye, at, up);
   const auto view = linalg::lookat_matrix(eye, at, up);
 
   const float aspect = m_viewport.size.x / float(m_viewport.size.y);
@@ -418,9 +546,8 @@ bool BaseViewport::ui_orientationWidget()
   ImOGuizmo::SetRect(x, y, size);
 
   // Build view matrix from arcball (same approach as ui_gizmo())
-  const auto eye = m_camera.arcball->eye();
-  const auto at = m_camera.arcball->at();
-  const auto up = m_camera.arcball->up();
+  vsr::math::float3 eye, at, up;
+  camera_eyeAtUp(eye, at, up);
   const auto view = linalg::lookat_matrix(eye, at, up);
   float viewMat[16];
   std::memcpy(viewMat, &view[0].x, sizeof(viewMat));
@@ -446,8 +573,10 @@ bool BaseViewport::ui_orientationWidget()
   ImOGuizmo::SetDrawList(ImGui::GetWindowDrawList());
   const float pivotDist = m_camera.arcball->distance();
   const bool snapped = ImOGuizmo::DrawGizmo(viewMat, projMat, pivotDist);
-  if (snapped)
+  if (snapped) {
+    camera_leaveViewThrough();
     applyViewMatrixToArcball(viewMat);
+  }
 
   return snapped || mouseInWidget;
 }
@@ -593,6 +722,7 @@ void BaseViewport::ui_menubar_Camera()
       ImGui::EndDisabled();
 
       if (update) {
+        camera_leaveViewThrough();
         m_camera.arcball->setConfig(at, dist, azel, speedScale);
         m_camera.arcball->setFixedDistance(fixedDist);
       }
@@ -649,12 +779,16 @@ void BaseViewport::ui_menubar_Camera()
         if (auto i = vsr::ui::buildUI_objects_menulist(scene, t);
             i != VSR_INVALID_INDEX) {
           camera_setCurrent(scene.getObject<vsr::scene::Camera>(i));
-          vsr::rendering::updateManipulatorFromCamera(
-              *m_camera.arcball, *m_camera.current);
+          // A camera node's Camera is looked through, not manipulated.
+          if (!camera_isViewingThrough())
+            vsr::rendering::updateManipulatorFromCamera(
+                *m_camera.arcball, *m_camera.current);
         }
 
         ImGui::EndMenu();
       }
+
+      ui_menu_ViewThrough();
 
       ImGui::Separator();
       if (ImGui::Checkbox(
@@ -668,6 +802,47 @@ void BaseViewport::ui_menubar_Camera()
 
     ImGui::EndMenu();
   }
+}
+
+void BaseViewport::ui_menu_ViewThrough()
+{
+  if (!ImGui::BeginMenu("View Through"))
+    return;
+
+  auto &scene = appContext()->vsr.scene;
+  bool any = false;
+  for (size_t l = 0; l < scene.numberOfLayers(); ++l) {
+    auto *layer = scene.layer(l);
+    if (!layer)
+      continue;
+    const auto layerName = scene.getLayerName(layer);
+    for (auto node : vsr::scene::findCameraNodes(*layer)) {
+      any = true;
+      // A Camera Node is usually named after its Camera; its parent, the
+      // node that places it, tells instances apart.
+      std::string label = layerName.c_str();
+      if (auto parent = node->parent(); parent && !parent->isRoot())
+        label += " / " + (*parent)->name();
+      label += " / " + (*node)->name();
+
+      ImGui::PushID(int(l));
+      ImGui::PushID(int(node.index()));
+      const bool active = m_camera.viewThrough == node;
+      if (ImGui::MenuItem(label.c_str(), nullptr, active) && !active)
+        camera_viewThrough(node);
+      ImGui::PopID();
+      ImGui::PopID();
+    }
+  }
+  if (!any)
+    ImGui::TextDisabled("no Camera Nodes in the scene");
+
+  ImGui::Separator();
+  if (ImGui::MenuItem(
+          "Stop Viewing Through", nullptr, false, camera_isViewingThrough()))
+    camera_leaveViewThrough();
+
+  ImGui::EndMenu();
 }
 
 void BaseViewport::ui_menubar_TransformManipulator()
