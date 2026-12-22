@@ -22,6 +22,7 @@ set(VSR_CORE_CXX_SOURCES
   Object.cpp
   Scene.cpp
   UpdateDelegate.cpp
+  algorithms/cameraNode.cpp
   algorithms/computeScalarRange.cpp
   algorithms/objectContent.cpp
   objects/Array.cpp
