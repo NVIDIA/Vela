@@ -93,6 +93,10 @@ struct CameraState
   vsr::rendering::CameraPathSettings pathSettings;
   size_t cameraPathCameraIndex{VSR_INVALID_INDEX};
   std::string cameraPathAnimationName;
+  // A Camera Node a window (the Layer tree, say) asks a viewport to look
+  // through. The next active viewport to update its camera takes it and
+  // clears it; each viewport's Camera menu picks one per viewport.
+  vsr::scene::LayerNodeRef viewThroughRequest;
 };
 
 struct OfflineRenderSequenceConfig

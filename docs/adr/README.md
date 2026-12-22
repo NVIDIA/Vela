@@ -92,6 +92,15 @@ See [`src/vsr/io/CONTEXT.md`](../../src/vsr/io/CONTEXT.md) for the resulting
 vocabulary and [`vsr-io-archive-refactor.md`](../vsr-io-archive-refactor.md)
 for the proposed source reorganization that follows from it.
 
+## Scene graph
+
+| ADR | Decision | Supersedes / revised by |
+| --- | --- | --- |
+| [0053](0053-place-cameras-with-camera-nodes-and-view-through-them-per-viewport.md) | Place cameras with Camera Nodes, and view through them per viewport | |
+
+See [`src/vsr/scene/CONTEXT.md`](../../src/vsr/scene/CONTEXT.md) for the
+resulting vocabulary.
+
 ## Image import
 
 | ADR | Decision | Supersedes / revised by |

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+#include "vsr/animation/AnimationManager.hpp"
 #include "vsr/core/Logging.hpp"
 #include "vsr/io/importers.hpp"
 #include "vsr/io/importers/detail/importer_common.hpp"
@@ -10,9 +11,12 @@
 
 #include <tiny_gltf.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <limits>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -1281,11 +1285,402 @@ static std::vector<LightRef> importGLTFLights(
   return lights;
 }
 
+// Cameras //////////////////////////////////////////////////////////////////
+
+// One Camera per glTF camera. Its position, direction and up keep their
+// defaults -- the origin, -Z and +Y -- which is the glTF camera frame: the
+// Camera Nodes that reference it are placed by the transform nodes above them.
+static std::vector<CameraRef> importGLTFCameras(
+    Scene &scene, const tinygltf::Model &model)
+{
+  std::vector<CameraRef> cameras;
+  cameras.reserve(model.cameras.size());
+
+  for (size_t i = 0; i < model.cameras.size(); ++i) {
+    const auto &c = model.cameras[i];
+    CameraRef camera;
+
+    if (c.type == "perspective") {
+      const auto &p = c.perspective;
+      camera = scene.createObject<Camera>(tokens::camera::perspective);
+      if (p.yfov > 0.0)
+        camera->setParameter("fovy", float(p.yfov));
+      if (p.aspectRatio > 0.0)
+        camera->setParameter("aspect", float(p.aspectRatio));
+      if (p.znear > 0.0)
+        camera->setParameter("near", float(p.znear));
+      // A zero zfar is glTF's infinite projection: keep the device's default.
+      if (p.zfar > p.znear)
+        camera->setParameter("far", float(p.zfar));
+    } else if (c.type == "orthographic") {
+      const auto &o = c.orthographic;
+      camera = scene.createObject<Camera>(tokens::camera::orthographic);
+      // xmag and ymag are half extents; ANARI's height is the full one.
+      const double xmag = std::abs(o.xmag);
+      const double ymag = std::abs(o.ymag);
+      if (ymag > 0.0) {
+        camera->setParameter("height", float(2.0 * ymag));
+        if (xmag > 0.0)
+          camera->setParameter("aspect", float(xmag / ymag));
+      }
+      if (o.znear >= 0.0)
+        camera->setParameter("near", float(o.znear));
+      if (o.zfar > o.znear)
+        camera->setParameter("far", float(o.zfar));
+    } else {
+      logWarning("[import_GLTF] camera %zu has unknown type '%s', skipping",
+          i,
+          c.type.c_str());
+      cameras.emplace_back();
+      continue;
+    }
+
+    const std::string name =
+        c.name.empty() ? "camera_" + std::to_string(i) : c.name;
+    camera->setName(name.c_str());
+    cameras.push_back(camera);
+  }
+
+  return cameras;
+}
+
+// Animation ////////////////////////////////////////////////////////////////
+
+// glTF animations carry no frame rate; widen the animation clock at this one.
+constexpr float GLTF_ANIMATION_FPS = 30.f;
+// Keys inserted between two cubic spline keys, which TransformBinding then
+// interpolates linearly.
+constexpr int GLTF_CUBIC_SUBDIVISIONS = 8;
+
+enum class GLTFPath
+{
+  TRANSLATION,
+  ROTATION,
+  SCALE,
+};
+
+enum class GLTFInterpolation
+{
+  STEP,
+  LINEAR,
+  CUBICSPLINE,
+};
+
+// One sampler driving one path of one node. 'values' holds 3 or 4 floats per
+// element; for CUBICSPLINE each key has three elements: in-tangent, value,
+// out-tangent.
+struct GLTFTrack
+{
+  GLTFPath path{GLTFPath::TRANSLATION};
+  GLTFInterpolation interpolation{GLTFInterpolation::LINEAR};
+  std::vector<float> times;
+  std::vector<float> values;
+  int width{3};
+};
+
+// Read a float accessor of 'width' components per element; empty unless the
+// accessor is a plain (non-sparse) float one of that width.
+static std::vector<float> readFloatAccessor(
+    const tinygltf::Model &model, int accessorIndex, int width)
+{
+  if (accessorIndex < 0 || accessorIndex >= int(model.accessors.size()))
+    return {};
+  const auto &accessor = model.accessors[accessorIndex];
+  if (accessor.componentType != TINYGLTF_COMPONENT_TYPE_FLOAT
+      || tinygltf::GetNumComponentsInType(accessor.type) != width
+      || accessor.bufferView < 0
+      || accessor.bufferView >= int(model.bufferViews.size())
+      || accessor.sparse.isSparse)
+    return {};
+
+  const auto &view = model.bufferViews[accessor.bufferView];
+  if (view.buffer < 0 || view.buffer >= int(model.buffers.size()))
+    return {};
+  const auto &buffer = model.buffers[view.buffer];
+
+  const size_t elementSize = sizeof(float) * width;
+  const size_t stride = view.byteStride > 0 ? view.byteStride : elementSize;
+  const size_t begin = view.byteOffset + accessor.byteOffset;
+  if (accessor.count == 0
+      || begin + (accessor.count - 1) * stride + elementSize
+          > buffer.data.size())
+    return {};
+
+  std::vector<float> out(accessor.count * width);
+  for (size_t i = 0; i < accessor.count; ++i) {
+    std::memcpy(out.data() + i * width,
+        buffer.data.data() + begin + i * stride,
+        elementSize);
+  }
+  return out;
+}
+
+static float4 trackElement(const GLTFTrack &track, size_t element)
+{
+  const float *v = track.values.data() + element * track.width;
+  return track.width == 4 ? float4(v[0], v[1], v[2], v[3])
+                          : float4(v[0], v[1], v[2], 0.f);
+}
+
+// The track's value at time 't', held constant outside its keys.
+static float4 sampleTrack(const GLTFTrack &track, float t)
+{
+  const bool cubic = track.interpolation == GLTFInterpolation::CUBICSPLINE;
+  // The value element of key k.
+  auto value = [&](size_t k) {
+    return trackElement(track, cubic ? 3 * k + 1 : k);
+  };
+
+  const auto &times = track.times;
+  const size_t n = times.size();
+  if (t <= times.front())
+    return value(0);
+  if (t >= times.back())
+    return value(n - 1);
+
+  const size_t hi =
+      size_t(std::upper_bound(times.begin(), times.end(), t) - times.begin());
+  const size_t lo = hi - 1;
+  const float dt = times[hi] - times[lo];
+  const float s = dt > 0.f ? (t - times[lo]) / dt : 0.f;
+
+  float4 result;
+  switch (track.interpolation) {
+  case GLTFInterpolation::STEP:
+    return value(lo);
+  case GLTFInterpolation::LINEAR:
+    if (track.path == GLTFPath::ROTATION)
+      return normalize(qslerp(value(lo), value(hi), s));
+    return lerp(value(lo), value(hi), s);
+  case GLTFInterpolation::CUBICSPLINE: {
+    const float4 p0 = value(lo);
+    const float4 m0 = trackElement(track, 3 * lo + 2) * dt; // out-tangent
+    const float4 p1 = value(hi);
+    const float4 m1 = trackElement(track, 3 * hi) * dt; // in-tangent
+    const float s2 = s * s;
+    const float s3 = s2 * s;
+    result = (2.f * s3 - 3.f * s2 + 1.f) * p0 + (s3 - 2.f * s2 + s) * m0
+        + (-2.f * s3 + 3.f * s2) * p1 + (s3 - s2) * m1;
+    if (track.path == GLTFPath::ROTATION)
+      result = normalize(result);
+    return result;
+  }
+  }
+  return value(lo);
+}
+
+// The rest translation, rotation and scale of a node, which unanimated paths
+// keep. A node given as a matrix is decomposed; glTF forbids animating one.
+static void restTRS(const tinygltf::Node &node,
+    float3 &translation,
+    float4 &rotation,
+    float3 &scale)
+{
+  translation = float3(0.f);
+  rotation = float4(0.f, 0.f, 0.f, 1.f);
+  scale = float3(1.f);
+  if (node.translation.size() == 3)
+    translation =
+        float3(node.translation[0], node.translation[1], node.translation[2]);
+  if (node.rotation.size() == 4)
+    rotation = float4(
+        node.rotation[0], node.rotation[1], node.rotation[2], node.rotation[3]);
+  if (node.scale.size() == 3)
+    scale = float3(node.scale[0], node.scale[1], node.scale[2]);
+}
+
+// Every key time the binding needs for 'tracks' to play back as glTF says,
+// given that TransformBinding interpolates linearly between its keys: the
+// union of all key times, a key just before each step so it holds, and
+// subdivisions of cubic spline intervals.
+static std::vector<float> mergedKeyTimes(const std::vector<GLTFTrack> &tracks)
+{
+  std::vector<float> times;
+  for (const auto &track : tracks) {
+    const auto &k = track.times;
+    for (size_t i = 0; i < k.size(); ++i) {
+      times.push_back(k[i]);
+      if (i == 0)
+        continue;
+      const float dt = k[i] - k[i - 1];
+      if (track.interpolation == GLTFInterpolation::STEP && dt > 0.f)
+        times.push_back(k[i] - std::min(1e-4f, 0.01f * dt));
+      if (track.interpolation == GLTFInterpolation::CUBICSPLINE) {
+        for (int j = 1; j < GLTF_CUBIC_SUBDIVISIONS; ++j)
+          times.push_back(k[i - 1] + dt * float(j) / GLTF_CUBIC_SUBDIVISIONS);
+      }
+    }
+  }
+  std::sort(times.begin(), times.end());
+  times.erase(std::unique(times.begin(), times.end()), times.end());
+  return times;
+}
+
+static std::optional<GLTFTrack> readTrack(const tinygltf::Model &model,
+    const tinygltf::Animation &animation,
+    const tinygltf::AnimationChannel &channel)
+{
+  GLTFTrack track;
+  if (channel.target_path == "translation") {
+    track.path = GLTFPath::TRANSLATION;
+    track.width = 3;
+  } else if (channel.target_path == "rotation") {
+    track.path = GLTFPath::ROTATION;
+    track.width = 4;
+  } else if (channel.target_path == "scale") {
+    track.path = GLTFPath::SCALE;
+    track.width = 3;
+  } else {
+    logWarning("[import_GLTF] animation '%s': '%s' channels are not supported",
+        animation.name.c_str(),
+        channel.target_path.c_str());
+    return std::nullopt;
+  }
+
+  if (channel.sampler < 0 || channel.sampler >= int(animation.samplers.size()))
+    return std::nullopt;
+  const auto &sampler = animation.samplers[channel.sampler];
+  if (sampler.interpolation == "STEP")
+    track.interpolation = GLTFInterpolation::STEP;
+  else if (sampler.interpolation == "CUBICSPLINE")
+    track.interpolation = GLTFInterpolation::CUBICSPLINE;
+  else
+    track.interpolation = GLTFInterpolation::LINEAR;
+
+  track.times = readFloatAccessor(model, sampler.input, 1);
+  track.values = readFloatAccessor(model, sampler.output, track.width);
+  const size_t perKey =
+      track.interpolation == GLTFInterpolation::CUBICSPLINE ? 3 : 1;
+  if (track.times.empty()
+      || track.values.size() != track.times.size() * perKey * track.width
+      || !std::is_sorted(track.times.begin(), track.times.end())) {
+    logWarning(
+        "[import_GLTF] animation '%s': skipping a %s channel whose sampler is"
+        " not float keys and values of matching counts",
+        animation.name.c_str(),
+        channel.target_path.c_str());
+    return std::nullopt;
+  }
+  return track;
+}
+
+// One Animation per glTF animation, with one TransformBinding per animated
+// node. Times are normalized over [0, the file's last key], so clips keep
+// their relative timing, and the clock is widened to hold them.
+static void importGLTFAnimations(vsr::animation::AnimationManager &animMgr,
+    const tinygltf::Model &model,
+    const std::vector<LayerNodeRef> &nodeRefs,
+    const std::string &fileName)
+{
+  struct NodeTracks
+  {
+    int node{-1};
+    std::vector<GLTFTrack> tracks;
+  };
+  struct Clip
+  {
+    std::string name;
+    std::vector<NodeTracks> nodes;
+  };
+
+  std::vector<Clip> clips;
+  float end = 0.f;
+
+  for (size_t a = 0; a < model.animations.size(); ++a) {
+    const auto &animation = model.animations[a];
+    Clip clip;
+    clip.name = animation.name.empty()
+        ? fileName + "_animation_" + std::to_string(a)
+        : animation.name;
+
+    for (const auto &channel : animation.channels) {
+      const int node = channel.target_node;
+      if (node < 0 || node >= int(nodeRefs.size()) || !nodeRefs[node])
+        continue; // not in the imported scene
+      auto track = readTrack(model, animation, channel);
+      if (!track)
+        continue;
+      end = std::max(end, track->times.back());
+
+      auto it = std::find_if(clip.nodes.begin(),
+          clip.nodes.end(),
+          [&](const NodeTracks &n) { return n.node == node; });
+      if (it == clip.nodes.end()) {
+        clip.nodes.push_back({node, {}});
+        it = clip.nodes.end() - 1;
+      }
+      it->tracks.push_back(std::move(*track));
+    }
+
+    if (!clip.nodes.empty())
+      clips.push_back(std::move(clip));
+  }
+
+  if (clips.empty())
+    return;
+
+  for (const auto &clip : clips) {
+    auto &anim = animMgr.addAnimation(clip.name);
+    for (const auto &nodeTracks : clip.nodes) {
+      const auto times = mergedKeyTimes(nodeTracks.tracks);
+
+      float3 restT;
+      float4 restR;
+      float3 restS;
+      restTRS(model.nodes[nodeTracks.node], restT, restR, restS);
+
+      std::vector<float> timeBase(times.size());
+      std::vector<float4> rotation(times.size(), restR);
+      std::vector<float3> translation(times.size(), restT);
+      std::vector<float3> scale(times.size(), restS);
+
+      for (size_t i = 0; i < times.size(); ++i) {
+        timeBase[i] = end > 0.f ? times[i] / end : 0.f;
+        for (const auto &track : nodeTracks.tracks) {
+          const float4 v = sampleTrack(track, times[i]);
+          switch (track.path) {
+          case GLTFPath::TRANSLATION:
+            translation[i] = float3(v.x, v.y, v.z);
+            break;
+          case GLTFPath::ROTATION:
+            rotation[i] = v;
+            break;
+          case GLTFPath::SCALE:
+            scale[i] = float3(v.x, v.y, v.z);
+            break;
+          }
+        }
+      }
+
+      anim.addTransformBinding(nodeRefs[nodeTracks.node],
+          timeBase.data(),
+          rotation.data(),
+          translation.data(),
+          scale.data(),
+          timeBase.size());
+    }
+  }
+
+  const int frames = std::max(2, int(std::ceil(end * GLTF_ANIMATION_FPS)) + 1);
+  if (!animMgr.widenClock(frames, GLTF_ANIMATION_FPS)) {
+    logStatus(
+        "[import_GLTF] animations want %i frames at %g fps but the animation"
+        " clock is already %i frames at %g fps; keeping the longer and faster"
+        " of the two",
+        frames,
+        double(GLTF_ANIMATION_FPS),
+        animMgr.getAnimationTotalFrames(),
+        double(animMgr.getAnimationFPS()));
+  }
+}
+
 static void populateGLTFLayer(Scene &scene,
     LayerNodeRef parentNode,
     const tinygltf::Model &model,
     const std::vector<SurfaceRef> &surfaces,
     const std::vector<LightRef> &lights,
+    const std::vector<CameraRef> &cameras,
+    std::vector<LayerNodeRef> &nodeRefs,
     int nodeIndex)
 {
   if (nodeIndex < 0 || nodeIndex >= model.nodes.size())
@@ -1337,6 +1732,8 @@ static void populateGLTFLayer(Scene &scene,
   // Create node in the hierarchy
   auto nodeRef =
       scene.insertChildTransformNode(parentNode, transform, node.name.c_str());
+  if (!nodeRefs[nodeIndex])
+    nodeRefs[nodeIndex] = nodeRef;
 
   // Add mesh if present
   if (node.mesh >= 0 && node.mesh < model.meshes.size()) {
@@ -1362,9 +1759,17 @@ static void populateGLTFLayer(Scene &scene,
         nodeRef, lights[node.light], lights[node.light]->name().c_str());
   }
 
+  // Add a Camera Node if present; glTF instancing shares one Camera.
+  if (node.camera >= 0 && node.camera < int(cameras.size())
+      && cameras[node.camera]) {
+    scene.insertChildObjectNode(
+        nodeRef, cameras[node.camera], cameras[node.camera]->name().c_str());
+  }
+
   // Process children
   for (int childIndex : node.children) {
-    populateGLTFLayer(scene, nodeRef, model, surfaces, lights, childIndex);
+    populateGLTFLayer(
+        scene, nodeRef, model, surfaces, lights, cameras, nodeRefs, childIndex);
   }
 }
 
@@ -1373,7 +1778,6 @@ void import_GLTF(Scene &scene,
     const char *filename,
     LayerNodeRef location)
 {
-  (void)animMgr;
   tinygltf::Model model;
   tinygltf::TinyGLTF loader;
   std::string err;
@@ -1411,6 +1815,9 @@ void import_GLTF(Scene &scene,
   // Import lights
   auto lights = importGLTFLights(scene, model);
 
+  // Import cameras
+  auto cameras = importGLTFCameras(scene, model);
+
   // Build scene hierarchy
   LayerNodeRef targetLocation =
       location ? location : scene.defaultLayer()->root();
@@ -1428,20 +1835,39 @@ void import_GLTF(Scene &scene,
   auto rootNode = scene.insertChildTransformNode(
       targetLocation, IDENTITY_MAT4, fileName.c_str());
 
+  // The transform node each glTF node became, for animation targets.
+  std::vector<LayerNodeRef> nodeRefs(model.nodes.size());
+
   if (model.defaultScene >= 0 && model.defaultScene < model.scenes.size()) {
     const auto &gltfScene = model.scenes[model.defaultScene];
     for (int nodeIndex : gltfScene.nodes) {
-      populateGLTFLayer(scene, rootNode, model, surfaces, lights, nodeIndex);
+      populateGLTFLayer(scene,
+          rootNode,
+          model,
+          surfaces,
+          lights,
+          cameras,
+          nodeRefs,
+          nodeIndex);
     }
   } else if (!model.scenes.empty()) {
     // Use first scene if no default is specified
     const auto &gltfScene = model.scenes[0];
     for (int nodeIndex : gltfScene.nodes) {
-      populateGLTFLayer(scene, rootNode, model, surfaces, lights, nodeIndex);
+      populateGLTFLayer(scene,
+          rootNode,
+          model,
+          surfaces,
+          lights,
+          cameras,
+          nodeRefs,
+          nodeIndex);
     }
   } else {
     logWarning("[import_GLTF] no scenes found in glTF file");
   }
+
+  importGLTFAnimations(animMgr, model, nodeRefs, fileName);
 
   scene.endLayerEditBatch();
 }

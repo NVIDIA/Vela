@@ -4,6 +4,8 @@
 
 - [VSR Core](./src/vsr/core/CONTEXT.md) — foundational data structures and
   the vocabulary every other VSR library builds on
+- [VSR Scene](./src/vsr/scene/CONTEXT.md) — the live scene description:
+  Objects, their Parameters, and the Layers that place them
 - [VSR I/O](./src/vsr/io/CONTEXT.md) — moves data between VSR and external
   representations and persists native VSR state
 - [VSR App](./src/vsr/app/CONTEXT.md) — composes reusable application state
@@ -36,4 +38,7 @@
   to Remote alone.
 - **SciVis Studio Remote → VSR Core**: Remote messages are serialized Data
   Trees; the Remote context uses VSR Core's serialization vocabulary and never
+  redefines it.
+- **VSR Rendering → VSR Scene**: View-Through renders a Camera Node's Camera
+  Frame; VSR Rendering uses the Scene's Camera Node vocabulary and never
   redefines it.

@@ -6,11 +6,12 @@
 #include "vsr/core/Logging.hpp"
 // std
 #include <algorithm>
+#include <cassert>
 #include <cstring>
 
 namespace vsr::io::detail {
 
-const std::array<const char *, 8> OBJECT_POOL_NAMES = {
+const std::array<const char *, 9> OBJECT_POOL_NAMES = {
     "array",
     "sampler",
     "material",
@@ -19,7 +20,12 @@ const std::array<const char *, 8> OBJECT_POOL_NAMES = {
     "spatialfield",
     "volume",
     "light",
+    "camera",
 };
+
+// The pool added for Camera Nodes. Written only when it holds an object, so
+// archives without Camera Nodes stay as older readers know them.
+constexpr std::string_view LAZY_OBJECT_POOL_NAME = "camera";
 
 // Keys / pools ///////////////////////////////////////////////////////////////
 
@@ -59,6 +65,8 @@ anari::DataType nonArrayTypeForPoolName(std::string_view name)
     return ANARI_VOLUME;
   if (name == "light")
     return ANARI_LIGHT;
+  if (name == "camera")
+    return ANARI_CAMERA;
   return ANARI_UNKNOWN;
 }
 
@@ -83,6 +91,7 @@ static ClosurePolicy makePolicy(std::initializer_list<anari::DataType> types,
     anari::DataType singleRootType)
 {
   ClosurePolicy policy;
+  assert(types.size() <= policy.allowed.size());
   for (auto t : types)
     policy.allowed[policy.numAllowed++] = t;
   policy.singleRoot = singleRoot;
@@ -119,7 +128,8 @@ ClosurePolicy layerSubtreePolicy()
                         ANARI_SURFACE,
                         ANARI_SPATIAL_FIELD,
                         ANARI_VOLUME,
-                        ANARI_LIGHT},
+                        ANARI_LIGHT,
+                        ANARI_CAMERA},
       false,
       ANARI_UNKNOWN);
 }
@@ -160,6 +170,8 @@ static size_t *counterForType(PoolCounters &counters, anari::DataType type)
     return &counters.volumes;
   case ANARI_LIGHT:
     return &counters.lights;
+  case ANARI_CAMERA:
+    return &counters.cameras;
   default:
     return nullptr;
   }
@@ -425,8 +437,10 @@ bool writeObjectDB(core::DataNode &objectDB,
     const std::vector<ClosureEntry> &entries,
     std::string &errorMessage)
 {
-  for (auto poolName : OBJECT_POOL_NAMES)
-    objectDB[poolName];
+  for (auto poolName : OBJECT_POOL_NAMES) {
+    if (poolName != LAZY_OBJECT_POOL_NAME)
+      objectDB[poolName];
+  }
 
   for (auto poolName : OBJECT_POOL_NAMES) {
     anari::DataType poolType = std::string_view(poolName) == "array"
@@ -797,6 +811,8 @@ Object *createTargetObject(Scene &scene, core::DataNode &node)
     return scene.createObject<Volume>(subtype).data();
   case ANARI_LIGHT:
     return scene.createObject<Light>(subtype).data();
+  case ANARI_CAMERA:
+    return scene.createObject<Camera>(subtype).data();
   default:
     break;
   }
