@@ -3,6 +3,7 @@
 
 #include "vsr/io/importers/detail/AnariCaptureText.hpp"
 // vsr_core
+#include "vsr/core/CharConv.hpp"
 #include "vsr/core/HalfFloat.hpp"
 // std
 #include <charconv>
@@ -110,7 +111,7 @@ bool parseFloat(std::string_view s, T &v)
 {
   // from_chars reads "nan", "inf" and "-inf" but not a leading '+', which the
   // capture never writes.
-  const auto r = std::from_chars(s.data(), s.data() + s.size(), v);
+  const auto r = vsr::core::fromChars(s.data(), s.data() + s.size(), v);
   return r.ec == std::errc() && r.ptr == s.data() + s.size();
 }
 

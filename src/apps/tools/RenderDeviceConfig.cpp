@@ -4,6 +4,8 @@
 #include "RenderDeviceConfig.h"
 // vsr_app
 #include "vsr/app/ANARIDeviceManager.h"
+// vsr_core
+#include "vsr/core/CharConv.hpp"
 // std
 #include <array>
 #include <charconv>
@@ -147,7 +149,7 @@ std::optional<vsr::core::Any> decodeNumeric(
   for (size_t i = 0; i < parts.size(); ++i) {
     const auto &part = parts[i];
     const auto parsed =
-        std::from_chars(part.data(), part.data() + part.size(), values[i]);
+        vsr::core::fromChars(part.data(), part.data() + part.size(), values[i]);
     if (part.empty() || parsed.ec != std::errc()
         || parsed.ptr != part.data() + part.size())
       return {};
