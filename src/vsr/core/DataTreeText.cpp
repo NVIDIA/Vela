@@ -107,8 +107,9 @@ Layout layoutOf(anari::DataType type)
   if (type == ANARI_DATA_TYPE)
     return {Base::Int32, sizeof(int32_t), 1};
   if (anari::isObject(type)) {
-    // An object reference is stored as its index, which the binary writer
-    // emits as a size_t; the ANARI size of a handle is a pointer's.
+    // An object reference is stored as its index, a size_t in memory (the
+    // binary writer emits it as 64 bit); the ANARI size of a handle is a
+    // pointer's.
     if (anari::sizeOf(type) != sizeof(size_t))
       return {};
     return {Base::Object, sizeof(size_t), 1};

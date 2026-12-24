@@ -1087,21 +1087,21 @@ inline bool DataNode::saveImpl(DataWriter &writer) const
   // the tree it roots, so a detached node and a leaf alike write an empty one.
   auto ref = self();
   if (!ref) {
-    const size_t numLeafNodes = 0;
-    writer.write(&numLeafNodes, sizeof(size_t), 1);
+    const uint64_t numLeafNodes = 0;
+    writer.write(&numLeafNodes, sizeof(uint64_t), 1);
     return true;
   }
 
   // Count + write number of leaf nodes //
 
-  size_t numLeafNodes = 0;
+  uint64_t numLeafNodes = 0;
   traverse_const([&](const DataNode &n, int level) {
     if (level != 0 && n.isLeaf())
       numLeafNodes++;
     return true;
   });
 
-  writer.write(&numLeafNodes, sizeof(size_t), 1);
+  writer.write(&numLeafNodes, sizeof(uint64_t), 1);
 
   // Traverse subtree and write nodes //
 
@@ -1211,7 +1211,9 @@ inline bool DataNode::loadImpl(DataReader &reader)
   // giant allocation before the short read that would reject it: refuse any
   // length the reader cannot possibly satisfy before allocating for it. A
   // reader that cannot be sized is trusted to the short read.
-  auto canRead = [&](size_t numBytes) {
+  auto canRead = [&](uint64_t numBytes) {
+    if (ok && numBytes > SIZE_MAX)
+      ok = false;
     if (ok) {
       const auto remaining = reader.bytesRemaining();
       if (remaining && numBytes > *remaining)
@@ -1230,22 +1232,24 @@ inline bool DataNode::loadImpl(DataReader &reader)
     return succeeded;
   };
 
-  size_t numLeafNodes = 0;
-  if (!readExactly(&numLeafNodes, sizeof(size_t), 1))
+  // Counts, sizes and object indices are 64 bit in the file, whatever the
+  // platform's size_t is, so 32 and 64 bit builds read each other's files
+  uint64_t numLeafNodes = 0;
+  if (!readExactly(&numLeafNodes, sizeof(uint64_t), 1))
     return finish(false);
 
-  for (size_t i = 0; i < numLeafNodes; i++) {
-    size_t size = 0;
+  for (uint64_t i = 0; i < numLeafNodes; i++) {
+    uint64_t size = 0;
 
     // name
-    if (!readExactly(&size, sizeof(size_t), 1) || !canRead(size))
+    if (!readExactly(&size, sizeof(uint64_t), 1) || !canRead(size))
       return finish(false);
     std::string name(size, '\0');
     if (!readExactly(name.data(), sizeof(char), size))
       return finish(false);
 
     // path
-    if (!readExactly(&size, sizeof(size_t), 1) || !canRead(size))
+    if (!readExactly(&size, sizeof(uint64_t), 1) || !canRead(size))
       return finish(false);
     std::string fullPath(size, '\0');
     if (!readExactly(fullPath.data(), sizeof(char), size))
@@ -1278,24 +1282,39 @@ inline bool DataNode::loadImpl(DataReader &reader)
 
     if (isArray) {
       // array size + data
-      if (!readExactly(&size, sizeof(size_t), 1))
+      if (!readExactly(&size, sizeof(uint64_t), 1))
         return finish(false);
+      if (anari::isObject(type)) {
+        // object indices, 64 bit each
+        if (size > SIZE_MAX / sizeof(uint64_t)
+            || !canRead(size * sizeof(uint64_t)))
+          return finish(false);
+        auto *indices = (size_t *)node.setValueAsArray(type, size_t(size));
+        for (size_t j = 0; j < size; j++) {
+          uint64_t idx = 0;
+          if (!readExactly(&idx, sizeof(uint64_t), 1))
+            return finish(false);
+          indices[j] = size_t(idx);
+        }
+        continue;
+      }
       const size_t elementSize = anari::sizeOf(type);
       if (elementSize != 0 && size > SIZE_MAX / elementSize)
         return finish(false);
       if (!canRead(size * elementSize))
         return finish(false);
-      void *dataPtr = node.setValueAsArray(type, size);
-      if (!readExactly(dataPtr, elementSize, size))
+      void *dataPtr = node.setValueAsArray(type, size_t(size));
+      if (!readExactly(dataPtr, elementSize, size_t(size)))
         return finish(false);
     } else {
       if (anari::isObject(type)) {
-        size_t idx = INVALID_INDEX;
-        if (!readExactly(&idx, sizeof(size_t), 1))
+        // (the invalid index, all ones, stays all ones in a size_t)
+        uint64_t idx = UINT64_MAX;
+        if (!readExactly(&idx, sizeof(uint64_t), 1))
           return finish(false);
-        node.setValueObject(type, idx);
+        node.setValueObject(type, size_t(idx));
       } else if (type == ANARI_STRING) {
-        if (!readExactly(&size, sizeof(size_t), 1) || !canRead(size))
+        if (!readExactly(&size, sizeof(uint64_t), 1) || !canRead(size))
           return finish(false);
         std::string str(size, '\0');
         if (!readExactly(str.data(), sizeof(char), size))
@@ -1330,14 +1349,21 @@ inline void DataNode::writeDataNode(DataWriter &writer,
     const DataNode &node,
     const std::string &parentPath) const
 {
+  // (sizes and object indices are 64 bit in the file, see loadImpl(); the
+  // invalid index, all ones, is all ones there, too)
+  auto writeIndex = [&](size_t idx) {
+    const uint64_t i = idx == SIZE_MAX ? UINT64_MAX : uint64_t(idx);
+    writer.write(&i, sizeof(uint64_t), 1);
+  };
+
   // name
-  size_t size = node.name().size();
-  writer.write(&size, sizeof(size_t), 1);
-  writer.write(node.name().c_str(), sizeof(char), size);
+  uint64_t size = node.name().size();
+  writer.write(&size, sizeof(uint64_t), 1);
+  writer.write(node.name().c_str(), sizeof(char), node.name().size());
   // parent path
   size = parentPath.size();
-  writer.write(&size, sizeof(size_t), 1);
-  writer.write(parentPath.c_str(), sizeof(char), size);
+  writer.write(&size, sizeof(uint64_t), 1);
+  writer.write(parentPath.c_str(), sizeof(char), parentPath.size());
   // isArray
   const uint8_t isArray = node.holdsArray();
   writer.write(&isArray, sizeof(uint8_t), 1);
@@ -1346,24 +1372,29 @@ inline void DataNode::writeDataNode(DataWriter &writer,
     // array info + data
     anari::DataType type = ANARI_UNKNOWN;
     const void *data = nullptr;
-    size = 0;
-    node.getValueAsArray(&type, &data, &size);
+    size_t numElements = 0;
+    node.getValueAsArray(&type, &data, &numElements);
     writer.write(&type, sizeof(anari::DataType), 1);
-    writer.write(&size, sizeof(size_t), 1);
-    writer.write(data, sizeof(uint8_t), size * anari::sizeOf(type));
+    size = numElements;
+    writer.write(&size, sizeof(uint64_t), 1);
+    if (anari::isObject(type)) {
+      for (size_t j = 0; j < numElements; j++)
+        writeIndex(((const size_t *)data)[j]);
+    } else
+      writer.write(data, sizeof(uint8_t), numElements * anari::sizeOf(type));
   } else {
     // value info + data
     auto &v = node.getValue();
     auto type = v.type();
     writer.write(&type, sizeof(anari::DataType), 1);
     if (anari::isObject(type)) {
-      size_t idx = v.getAsObjectIndex();
-      writer.write(&idx, sizeof(size_t), 1);
+      writeIndex(v.getAsObjectIndex());
     } else if (type == ANARI_STRING) {
       const char *data = v.getCStr();
-      size = data ? std::strlen(data) : 0;
-      writer.write(&size, sizeof(size_t), 1);
-      writer.write(data, sizeof(char), size);
+      const size_t length = data ? std::strlen(data) : 0;
+      size = length;
+      writer.write(&size, sizeof(uint64_t), 1);
+      writer.write(data, sizeof(char), length);
     } else if (type != ANARI_UNKNOWN) {
       writer.write(v.data(), anari::sizeOf(type), 1);
     }

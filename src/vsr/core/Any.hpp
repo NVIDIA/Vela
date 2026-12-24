@@ -146,7 +146,8 @@ inline Any::Any(bool value)
 
 inline Any::Any(size_t value)
 {
-  uint64_t v = value;
+  // (an invalid index is all ones in 64 bit, too, where size_t is 32 bit)
+  uint64_t v = value == SIZE_MAX ? UINT64_MAX : uint64_t(value);
   *this = Any(ANARI_UINT64, &v);
 }
 
