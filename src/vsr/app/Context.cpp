@@ -711,7 +711,10 @@ void OfflineRenderSequenceConfig::loadSettings(vsr::core::DataNode &root)
   frameRoot["frameIncrement"].getValue(ANARI_INT32, &frame.frameIncrement);
 
   auto &cameraRoot = root["camera"];
-  cameraRoot["cameraIndex"].getValue(ANARI_UINT64, &camera.cameraIndex);
+  // (a size_t, which is not 64 bit everywhere)
+  uint64_t cameraIndex = camera.cameraIndex;
+  if (cameraRoot["cameraIndex"].getValue(ANARI_UINT64, &cameraIndex))
+    camera.cameraIndex = size_t(cameraIndex);
 
   auto &rendererRoot = root["renderer"];
   rendererRoot["activeRenderer"].getValue(
