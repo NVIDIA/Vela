@@ -1043,6 +1043,19 @@ static std::vector<SurfaceRef> importGLTFMeshes(Scene &scene,
           continue;
         }
 
+        // Fewer than 3 indices make no triangle, and createArray() makes no
+        // array of zero elements (e.g. invalid files with empty accessors)
+        if (indexAccessor.count < 3) {
+          logWarning(
+              "[import_GLTF] skipping primitive %zu of mesh '%s': "
+              "%zu indices make no triangle",
+              size_t(&primitive - &mesh.primitives[0]),
+              mesh.name.c_str(),
+              size_t(indexAccessor.count));
+          skipPrimitive();
+          continue;
+        }
+
         auto indexArray =
             scene.createArray(ANARI_UINT32_VEC3, indexAccessor.count / 3);
         auto *outIndices = indexArray->mapAs<uint3>();
