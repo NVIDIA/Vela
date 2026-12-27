@@ -20,6 +20,12 @@ this decision.
   it is only written when something changed. The View Camera is an ordinary
   scene Camera marked with metadata, so the render index needs nothing new.
   A viewport reloading its UI state adopts it instead of creating another.
+- **A chosen camera model stays.** If the viewport's current camera is a free
+  one that isn't perspective, e.g., orthographic, that camera moves to the node
+  instead of the View Camera. It takes the Camera Frame and the parameters both
+  cameras have, unless they are defaults. Its field of view or height then isn't
+  the node Camera's. Perspective is what viewports start with, so it doesn't
+  count as chosen and the node's model is used.
 - **Choosing is per viewport.** The node is chosen, not the Camera, since
   only the node says where the camera is. The Layer tree's request goes to
   the next viewport to update its camera, and each viewport's Camera menu

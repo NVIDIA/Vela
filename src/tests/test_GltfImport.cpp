@@ -299,11 +299,34 @@ TEST_CASE("a view camera looks through a Camera Node without changing it",
     REQUIRE(cameraView->aspect == Approx(1.5f));
   }
 
-  SECTION("another subtype or a missing node is reported")
+  SECTION("a view camera with another subtype keeps its projection")
   {
-    REQUIRE(
-        vsr::rendering::syncViewCameraFromNode(*view, f.cameraNodeUnder("top"))
-        == ViewThroughSync::SUBTYPE_MISMATCH);
+    auto ortho = f.scene.createObject<Camera>(tokens::camera::orthographic);
+    ortho->setParameter("height", 3.f);
+    ortho->setParameter("focusDistance", 7.f);
+
+    REQUIRE(vsr::rendering::syncViewCameraFromNode(*ortho, eye)
+        == ViewThroughSync::UPDATED);
+    requireNear(
+        *ortho->parameterValueAs<float3>("position"), float3(10.f, 2.f, 0.f));
+    REQUIRE(*ortho->parameterValueAs<float>("aspect") == Approx(1.5f));
+    REQUIRE(*ortho->parameterValueAs<float>("far") == Approx(100.f));
+    REQUIRE(*ortho->parameterValueAs<float>("height") == 3.f);
+    REQUIRE(ortho->parameter("fovy") == nullptr);
+    // The focus stays: the node's Camera doesn't set one.
+    REQUIRE(*ortho->parameterValueAs<float>("focusDistance") == 7.f);
+
+    const auto version = ortho->lastParameterChange();
+    vsr::rendering::syncViewCameraFromNode(*ortho, eye);
+    REQUIRE(ortho->lastParameterChange() == version);
+
+    cameraOf(eye)->setParameter("focusDistance", 5.f);
+    vsr::rendering::syncViewCameraFromNode(*ortho, eye);
+    REQUIRE(*ortho->parameterValueAs<float>("focusDistance") == 5.f);
+  }
+
+  SECTION("a missing node is reported")
+  {
     REQUIRE(vsr::rendering::syncViewCameraFromNode(*view, LayerNodeRef{})
         == ViewThroughSync::NO_CAMERA);
   }

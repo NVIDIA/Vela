@@ -200,9 +200,9 @@ void BaseViewport::camera_leaveViewThrough()
   if (!m_camera.viewThrough)
     return;
   m_camera.viewThrough = {};
-  // The view Camera stays current as a free camera; the manipulator adopts
+  // The Camera shown stays current as a free camera; the manipulator adopts
   // the pose it shows, and camera_update() drives it from there.
-  if (m_camera.current && m_camera.current == m_camera.viewThroughCamera)
+  if (m_camera.current)
     vsr::rendering::updateManipulatorFromCameraPose(
         *m_camera.arcball, *m_camera.current);
 }
@@ -247,10 +247,21 @@ bool BaseViewport::camera_updateViewThrough()
     return false;
   }
 
-  // One private view Camera per viewport, replaced only when the node's
-  // Camera has another subtype: a Camera's subtype is fixed.
   auto &scene = appContext()->vsr.scene;
   auto &view = m_camera.viewThroughCamera;
+
+  // A camera model chosen for this viewport, e.g., orthographic, stays: that
+  // Camera moves to the node. Perspective is what viewports start with, so it
+  // isn't a choice.
+  if (m_camera.current && m_camera.current != view
+      && m_camera.current->subtype() != vsr::scene::tokens::camera::perspective
+      && m_camera.current->useCount(vsr::scene::Object::UseKind::LAYER) == 0) {
+    vsr::rendering::syncViewCameraFromNode(*m_camera.current, node);
+    return true;
+  }
+
+  // One private view Camera per viewport, replaced only when the node's
+  // Camera has another subtype: a Camera's subtype is fixed.
   if (!view || view->subtype() != source->subtype()) {
     // Creating a Camera can move the others in memory: keep a pool reference.
     const auto replaced = view ? view->self() : vsr::scene::CameraRef{};
@@ -271,15 +282,11 @@ bool BaseViewport::camera_updateViewThrough()
 void BaseViewport::camera_eyeAtUp(
     vsr::math::float3 &eye, vsr::math::float3 &at, vsr::math::float3 &up) const
 {
-  if (camera_isViewingThrough() && m_camera.current) {
-    const auto view =
-        vsr::rendering::makeCameraViewFromParameters(*m_camera.current);
-    if (view) {
-      eye = view->eye;
-      at = view->eye + view->dir;
-      up = view->up;
-      return;
-    }
+  if (const auto frame = vsr::scene::resolveCameraFrame(m_camera.viewThrough)) {
+    eye = frame->position;
+    at = frame->position + frame->direction;
+    up = frame->up;
+    return;
   }
   eye = m_camera.arcball->eye();
   at = m_camera.arcball->at();

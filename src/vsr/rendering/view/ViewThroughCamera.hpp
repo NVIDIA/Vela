@@ -28,14 +28,14 @@ enum class ViewThroughSync
 {
   UPDATED, // 'view' now looks through the node
   NO_CAMERA, // the node is gone, disabled, or no longer a Camera Node
-  SUBTYPE_MISMATCH, // the node's Camera has another subtype than 'view'
 };
 
 // Copy every non-object parameter of the node's Camera except position,
 // direction and up into 'view', then set those three to the node's world
-// frame. Values that already match are left alone, so calling this every
-// frame changes nothing until the node, its Camera or an ancestor transform
-// does.
+// frame. If 'view' has another subtype, it keeps its own projection: only
+// parameters both have are copied, and only if they aren't defaults. Values
+// that already match are left alone, so calling this every frame changes
+// nothing until the node, its Camera or an ancestor transform does.
 ViewThroughSync syncViewCameraFromNode(
     scene::Camera &view, scene::LayerNodeRef node);
 

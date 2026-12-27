@@ -18,6 +18,24 @@ bool isFrameParameter(std::string_view name)
   return name == "position" || name == "direction" || name == "up";
 }
 
+// Whether 'p', a parameter of 'source', also means something to a camera with
+// another subtype. Values nobody changed don't count: they would only reset
+// what was chosen for that camera, like where it is focused.
+bool isTransferable(const scene::Camera &source,
+    const char *name,
+    const scene::Parameter &p,
+    const scene::Camera &view)
+{
+  const scene::Camera defaults(source.subtype());
+  const auto *d = defaults.parameter(name);
+  if (d && d->value() == p.value() && d->isEnabled() == p.isEnabled())
+    return false;
+  // 'aspect' applies to all cameras, but only exists once it was set.
+  const auto *v = view.parameter(name);
+  return v ? v->value().type() == p.value().type()
+           : std::string_view(name) == "aspect";
+}
+
 struct Assignment
 {
   core::Token name;
@@ -51,14 +69,15 @@ ViewThroughSync syncViewCameraFromNode(
   const auto frame = scene::resolveCameraFrame(node);
   if (!source || !frame)
     return ViewThroughSync::NO_CAMERA;
-  if (source->subtype() != view.subtype())
-    return ViewThroughSync::SUBTYPE_MISMATCH;
 
+  const bool sameSubtype = source->subtype() == view.subtype();
   std::vector<Assignment> assignments;
   for (size_t i = 0; i < source->numParameters(); ++i) {
     const char *name = source->parameterNameAt(i);
     const auto &p = source->parameterAt(i);
     if (isFrameParameter(name) || anari::isObject(p.value().type()))
+      continue;
+    if (!sameSubtype && !isTransferable(*source, name, p, view))
       continue;
     assignments.push_back({name, p.value(), p.isEnabled()});
   }

@@ -67,7 +67,9 @@ struct BaseViewport : public Window
   virtual void camera_centerView() = 0;
 
   // View-Through: render through a Camera Node with a private view Camera
-  // that follows the node, its Camera and the transforms above it. This
+  // that follows the node, its Camera and the transforms above it. If the
+  // current camera isn't perspective, it follows the node instead, so that the
+  // camera model stays. This
   // viewport's own camera input, picking another camera, or the node going
   // away or being disabled ends it. False if 'node' is not a Camera Node.
   bool camera_viewThrough(vsr::scene::LayerNodeRef node);
