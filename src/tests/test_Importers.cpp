@@ -637,3 +637,49 @@ SCENARIO(
   REQUIRE(positions->dataAs<vsr::math::float3>()[1]
       == vsr::math::float3(4.f, 5.f, 6.f));
 }
+
+SCENARIO("glTF spot light cones become ANARI cones", "[Importers]")
+{
+  GIVEN("Spot lights with explicit and with default cone angles")
+  {
+    const ScopedFixtureDirectory scratch("vsr_gltf_spot_");
+    const auto file = scratch.path / "spots.gltf";
+    std::ofstream(file) << R"({
+  "asset": {"version": "2.0"},
+  "extensionsUsed": ["KHR_lights_punctual"],
+  "extensions": {"KHR_lights_punctual": {"lights": [
+    {"type": "spot", "spot": {"innerConeAngle": 0.2, "outerConeAngle": 0.5}},
+    {"type": "spot", "spot": {}}
+  ]}},
+  "nodes": [
+    {"extensions": {"KHR_lights_punctual": {"light": 0}}},
+    {"extensions": {"KHR_lights_punctual": {"light": 1}}}
+  ],
+  "scenes": [{"nodes": [0, 1]}],
+  "scene": 0
+})";
+
+    vsr::scene::Scene scene;
+    vsr::animation::AnimationManager animMgr(&scene);
+    vsr::io::import_GLTF(scene, animMgr, file.string().c_str());
+
+    REQUIRE(scene.numberOfObjects(ANARI_LIGHT) == 2);
+    auto angle = [&](size_t light, const char *name) {
+      return *scene.getObject<vsr::scene::Light>(light)
+                  ->parameterValueAs<float>(name);
+    };
+
+    THEN("The opening angle is the full angle, twice glTF's outer angle")
+    {
+      REQUIRE(angle(0, "openingAngle") == Approx(1.f));
+      // full intensity up to openingAngle / 2 - falloffAngle, the inner angle
+      REQUIRE(angle(0, "falloffAngle") == Approx(0.3f));
+    }
+
+    THEN("Missing angles use glTF's defaults, 0 and 45 degrees")
+    {
+      REQUIRE(angle(1, "openingAngle") == Approx(float(M_PI) / 2.f));
+      REQUIRE(angle(1, "falloffAngle") == Approx(float(M_PI) / 4.f));
+    }
+  }
+}

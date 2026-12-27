@@ -1231,21 +1231,19 @@ static std::vector<LightRef> importGLTFLights(
       light = scene.createObject<Light>(tokens::light::spot);
       light->setParameter("direction", float3(0, 0, -1)); // Default direction
 
+      // glTF measures its cone angles from the axis, ANARI's openingAngle is
+      // the full angle
+      double innerCone = 0.0;
+      double outerCone = M_PI / 4.0;
       if (lightValue.Has("spot")) {
         const auto &spot = lightValue.Get("spot");
-        if (spot.Has("outerConeAngle")) {
-          double outerCone = spot.Get("outerConeAngle").GetNumberAsDouble();
-          light->setParameter("openingAngle", float(outerCone));
-        }
-        if (spot.Has("innerConeAngle")) {
-          double innerCone = spot.Get("innerConeAngle").GetNumberAsDouble();
-          double outerCone = spot.Has("outerConeAngle")
-              ? spot.Get("outerConeAngle").GetNumberAsDouble()
-              : M_PI / 4.0;
-          light->setParameter(
-              "falloffAngle", float((outerCone - innerCone) / 2.0));
-        }
+        if (spot.Has("innerConeAngle"))
+          innerCone = spot.Get("innerConeAngle").GetNumberAsDouble();
+        if (spot.Has("outerConeAngle"))
+          outerCone = spot.Get("outerConeAngle").GetNumberAsDouble();
       }
+      light->setParameter("openingAngle", float(2.0 * outerCone));
+      light->setParameter("falloffAngle", float(outerCone - innerCone));
     }
 
     if (light) {
