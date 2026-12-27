@@ -252,14 +252,15 @@ bool BaseViewport::camera_updateViewThrough()
   auto &scene = appContext()->vsr.scene;
   auto &view = m_camera.viewThroughCamera;
   if (!view || view->subtype() != source->subtype()) {
-    vsr::scene::Camera *replaced = view.get();
+    // Creating a Camera can move the others in memory: keep a pool reference.
+    const auto replaced = view ? view->self() : vsr::scene::CameraRef{};
     if (m_camera.current == view)
       m_camera.current = {};
     view = scene.createObject<vsr::scene::Camera>(source->subtype());
     view->setName(std::string(name()) + " view-through");
     view->setMetadataValue(VIEW_THROUGH_CAMERA_METADATA, true);
     if (replaced && replaced->totalUseCount() == 0)
-      scene.removeObject(replaced);
+      scene.removeObject(replaced.data());
   }
 
   vsr::rendering::syncViewCameraFromNode(*view, node);
