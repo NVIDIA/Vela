@@ -109,6 +109,7 @@ struct LayerTree : public Window
   bool m_showOnlySurfaces{false};
   bool m_showOnlyVolumes{false};
   bool m_showOnlyLights{false};
+  bool m_showOnlyCameras{false};
   // Set when the filter changes, so the next tree build expands every shown
   // node and the matches are visible without hunting for them.
   bool m_expandShownNodes{false};

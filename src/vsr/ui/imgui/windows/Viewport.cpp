@@ -362,6 +362,15 @@ void Viewport::saveSceneSettings(vsr::core::DataNode &root)
 
   if (m_camera.current)
     root["currentCamera"] = static_cast<uint64_t>(m_camera.current->index());
+
+  // View-Through: the node, by layer name and node index //
+
+  if (auto node = BaseViewport::camera_viewThroughNode(); node) {
+    auto &scene = appContext()->vsr.scene;
+    root["viewThrough.layer"] =
+        std::string(scene.getLayerName((*node)->layer()).c_str());
+    root["viewThrough.node"] = static_cast<uint64_t>(node.index());
+  }
 }
 
 void Viewport::loadSceneSettings(vsr::core::DataNode &root)
@@ -373,6 +382,24 @@ void Viewport::loadSceneSettings(vsr::core::DataNode &root)
     c->getValue(ANARI_UINT64, &idx);
     m_camera.current =
         appContext()->vsr.scene.getObject<vsr::scene::Camera>(idx);
+  }
+
+  // View-Through //
+
+  if (auto *l = root.child("viewThrough.layer"); l) {
+    auto &scene = appContext()->vsr.scene;
+    const auto layerName = l->getValueOr<std::string>("");
+    const auto nodeIndex =
+        root["viewThrough.node"].getValueOr<uint64_t>(VSR_INVALID_INDEX);
+    auto *layer = scene.layer(vsr::core::Token(layerName.c_str()));
+    // The saved current camera is the view Camera that looked through the
+    // node: adopt it rather than minting another.
+    if (m_camera.current
+        && m_camera.current->getMetadataValue(VIEW_THROUGH_CAMERA_METADATA)
+            .getValueOr(false))
+      m_camera.viewThroughCamera = m_camera.current;
+    if (layer && nodeIndex != VSR_INVALID_INDEX)
+      BaseViewport::camera_viewThrough(layer->at(size_t(nodeIndex)));
   }
 
   // Setup library //
@@ -440,10 +467,13 @@ void Viewport::setRenderingEnabled(bool enabled)
 void Viewport::releaseSceneReferences()
 {
   teardownDevice();
+  m_camera.viewThrough = {};
+  m_camera.viewThroughCamera = {};
 }
 
 void Viewport::camera_resetView(bool resetAzEl)
 {
+  BaseViewport::camera_leaveViewThrough();
   const auto mode = m_camera.arcball->mode();
   auto axis = m_camera.arcball->axis();
   auto azel =
@@ -464,6 +494,7 @@ void Viewport::camera_resetView(bool resetAzEl)
 
 void Viewport::camera_centerView()
 {
+  BaseViewport::camera_leaveViewThrough();
   if (!BaseViewport::viewport_isActive())
     return;
   const auto mode = m_camera.arcball->mode();
@@ -563,8 +594,7 @@ void Viewport::pick(vsr::math::uint2 pixel, bool selectObject)
 
   vsr::rendering::PickRequest request;
   request.pixel = pixel;
-  request.view =
-      vsr::rendering::makeCameraView(*m_camera.current, *m_camera.arcball);
+  request.view = BaseViewport::camera_view();
 
   const auto hit = vsr::rendering::pick(*m_anariPass, request);
 
@@ -580,6 +610,7 @@ void Viewport::pick(vsr::math::uint2 pixel, bool selectObject)
         c.x,
         c.y,
         c.z);
+    BaseViewport::camera_leaveViewThrough();
     m_camera.arcball->setCenter(c);
     return;
   }
@@ -693,9 +724,7 @@ void Viewport::updateWorldBoundsOverlay()
   m_worldBounds->setColor(m_worldBoundsColor);
   m_worldBounds->setWidth(uint32_t(std::max(1, m_worldBoundsWidth)));
 
-  const auto view = m_camera.current
-      ? vsr::rendering::makeCameraView(*m_camera.current, *m_camera.arcball)
-      : std::nullopt;
+  const auto view = BaseViewport::camera_view();
   const auto bounds = m_showWorldBounds
       ? vsr::rendering::queryWorldBounds(m_device, m_rIdx->world())
       : std::nullopt;
@@ -1127,9 +1156,15 @@ void Viewport::ui_overlay()
         renderer ? renderer->subtype().c_str() : "---");
 
     // Camera indicator
-    ImGui::TextColored(ImVec4(1.0f, 1.0f, 0.0f, 1.0f),
-        "  camera: %s",
-        m_camera.current ? m_camera.current->name().c_str() : "---");
+    if (auto node = BaseViewport::camera_viewThroughNode(); node) {
+      ImGui::TextColored(ImVec4(1.0f, 1.0f, 0.0f, 1.0f),
+          "  camera: through %s",
+          (*node)->name().c_str());
+    } else {
+      ImGui::TextColored(ImVec4(1.0f, 1.0f, 0.0f, 1.0f),
+          "  camera: %s",
+          m_camera.current ? m_camera.current->name().c_str() : "---");
+    }
 
     ImGui::Separator();
 

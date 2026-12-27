@@ -7,6 +7,7 @@
 #include "vsr/io/archives/LayerSubtreeArchive.hpp"
 // vsr_scene
 #include "vsr/scene/Scene.hpp"
+#include "vsr/scene/algorithms/cameraNode.hpp"
 // catch
 #include "catch.hpp"
 // std
@@ -27,6 +28,9 @@ SCENARIO("Layer Subtree Archives require a destination and add atomically",
   vsr::core::DataTree tree;
   REQUIRE(vsr::io::serialize_LayerSubtreeArchive(subtree, tree.root()));
   REQUIRE(tree.root().child("animations") == nullptr);
+  // The camera pool is only written when it holds a Camera, so archives
+  // without Camera Nodes stay as older readers know them.
+  REQUIRE(tree.root()["objectDB"].child("camera") == nullptr);
 
   vsr::scene::Scene target;
   const auto surfacesBefore = target.numberOfObjects(ANARI_SURFACE);
@@ -63,4 +67,66 @@ SCENARIO("Layer Subtree Archives require a destination and add atomically",
   vsr::scene::Scene legacyTarget;
   REQUIRE(vsr::io::deserialize_LayerSubtreeArchive(
       legacyTarget.defaultLayer()->root(), legacyTree.root()));
+}
+
+SCENARIO("Layer Subtree Archives keep Camera Nodes and their placement",
+    "[LayerSubtreeArchive]")
+{
+  vsr::scene::Scene source;
+  auto camera = source.createObject<vsr::scene::Camera>(
+      vsr::scene::tokens::camera::perspective);
+  camera->setName("lens");
+  camera->setParameter("fovy", 0.5f);
+  auto rig = source.insertChildTransformNode(source.defaultLayer()->root(),
+      vsr::math::translation_matrix(vsr::math::float3(1.f, 2.f, 3.f)),
+      "rig");
+  source.insertChildObjectNode(rig, camera, "lens");
+
+  vsr::core::DataTree tree;
+  REQUIRE(vsr::io::serialize_LayerSubtreeArchive(rig, tree.root()));
+
+  vsr::scene::Scene target;
+  auto restored = vsr::io::deserialize_LayerSubtreeArchive(
+      target.defaultLayer()->root(), tree.root());
+  REQUIRE(restored);
+
+  const auto nodes = vsr::scene::findCameraNodes(*target.defaultLayer());
+  REQUIRE(nodes.size() == 1);
+  auto *restoredCamera = vsr::scene::cameraOf(nodes[0]);
+  REQUIRE(restoredCamera->name() == "lens");
+  REQUIRE(*restoredCamera->parameterValueAs<float>("fovy") == Approx(0.5f));
+  REQUIRE(restoredCamera->useCount(vsr::scene::Object::UseKind::LAYER) == 1);
+
+  const auto frame = vsr::scene::resolveCameraFrame(nodes[0]);
+  REQUIRE(frame);
+  REQUIRE(frame->position.x == Approx(1.f));
+  REQUIRE(frame->position.y == Approx(2.f));
+  REQUIRE(frame->position.z == Approx(3.f));
+}
+
+SCENARIO("Layer Subtree Archives hold any number of Camera Nodes",
+    "[LayerSubtreeArchive]")
+{
+  constexpr int COUNT = 1000;
+  vsr::scene::Scene source;
+  auto rig = source.insertChildNode(source.defaultLayer()->root(), "rig");
+  for (int i = 0; i < COUNT; ++i) {
+    auto camera = source.createObject<vsr::scene::Camera>(
+        vsr::scene::tokens::camera::perspective);
+    auto placement = source.insertChildTransformNode(rig,
+        vsr::math::translation_matrix(vsr::math::float3(float(i), 0.f, 0.f)));
+    source.insertChildObjectNode(placement, camera);
+  }
+
+  vsr::core::DataTree tree;
+  REQUIRE(vsr::io::serialize_LayerSubtreeArchive(rig, tree.root()));
+  REQUIRE(tree.root()["objectDB"]["camera"].numChildren() == COUNT);
+
+  vsr::scene::Scene target;
+  REQUIRE(vsr::io::deserialize_LayerSubtreeArchive(
+      target.defaultLayer()->root(), tree.root()));
+  const auto nodes = vsr::scene::findCameraNodes(*target.defaultLayer());
+  REQUIRE(nodes.size() == COUNT);
+  REQUIRE(vsr::scene::resolveCameraFrame(nodes.back())->position.x
+      == Approx(float(COUNT - 1)));
 }
