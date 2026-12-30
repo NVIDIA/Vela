@@ -1338,6 +1338,15 @@ static void populateGLTFLayer(Scene &scene,
   auto nodeRef =
       scene.insertChildTransformNode(parentNode, transform, node.name.c_str());
 
+  // KHR_node_visibility: a hidden node hides itself and its whole subtree,
+  // which a disabled Layer node does as well
+  if (auto visibilityIt = node.extensions.find("KHR_node_visibility");
+      visibilityIt != node.extensions.end()) {
+    const auto &visible = visibilityIt->second.Get("visible");
+    if (visible.IsBool() && !visible.Get<bool>())
+      (*nodeRef)->setEnabled(false);
+  }
+
   // Add mesh if present
   if (node.mesh >= 0 && node.mesh < model.meshes.size()) {
     const auto &mesh = model.meshes[node.mesh];
